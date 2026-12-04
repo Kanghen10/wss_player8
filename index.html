@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>MSE Player (local only)</title>
+<style>
+  html,body { height:100%; margin:0; background:#000; }
+  #wrap { height:100vh; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  video-stream { width:100%; height:100%; display:block; position:relative; }
+  #wrap iframe { width:100%; height:100%; border:0; display:block; background:#000; }
+  #status { position:fixed; left:12px; bottom:12px; padding:8px 10px; background:rgba(0,0,0,.6);
+            color:#fff; font-family:monospace; font-size:13px; border-radius:6px; z-index:9999; pointer-events:none; }
+  #error { position:fixed; top:12px; left:50%; transform:translateX(-50%); background:#2b2b2b; color:#ffdddd;
+           padding:10px 14px; border-radius:6px; font-family:sans-serif; font-size:14px; z-index:10000;
+           display:none; max-width:90vw; word-break:break-word; }
+</style>
+</head>
+<body>
+<div id="wrap"></div>
+<div id="status">init...</div>
+<div id="error" role="alert"></div>
+
+<script type="module">
+(async () => {
+  const status = m => { const s=document.getElementById('status'); s.textContent=m; console.log('[player]',m); };
+  const showError = m => { const e=document.getElementById('error'); e.textContent=m; e.style.display='block'; console.error('[player]',m); };
+
+  status('Memuat ./js/video-stream.js ...');
+  try {
+    await import('./js/video-stream.js');
+    status('Script lokal berhasil dimuat');
+  } catch (err) {
+    // Tampilkan pesan yang sangat spesifik, agar tahu file mana yang gagal
+    console.error('Import error detail:', err);
+    showError('Gagal memuat ./js/video-stream.js — ' + (err && err.message ? err.message : err) +
+              '\n\nPeriksa: (1) file ada di folder js/ ?, (2) isi file bukan HTML 404 ?, (3) tidak ada typo JavaScript ?');
+    return;
+  }
+
+  // --- parsing hash (sama seperti sebelumnya) ---
+  let raw;
+  try { raw = decodeURIComponent(location.hash.slice(1) || ''); } catch { raw = location.hash.slice(1) || ''; }
+  if (!raw) { status('Masukkan URL di hash, mis. #wss://host/stream/api/ws?src=cam'); return; }
+
+  // --- HLS (.m3u8) langsung: BUKAN go2rtc, jadi jangan dilewatkan ke <video-stream> ---
+  // (sebelumnya link https://...m3u8 diubah VideoRTC menjadi wss://...m3u8 sehingga selalu gagal)
+  if (/^https?:\/\//i.test(raw) && /\.m3u8(\?|#|$)/i.test(raw)) {
+    await playHLS(raw);
+    return;
+  }
+
+  async function loadHlsJs() {
+    if (window.Hls) return window.Hls;
+    try {
+      const mod = await import('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.mjs');
+      return mod.default || mod.Hls;
+    } catch (e) {
+      // cadangan: versi UMD lewat <script>
+      await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+        s.onload = res; s.onerror = () => rej(new Error('hls.js gagal dimuat dari CDN'));
+        document.head.appendChild(s);
+      });
+      return window.Hls;
+    }
+  }
+
+  async function playHLS(url) {
+    const wrapEl = document.getElementById('wrap');
+    const v = document.createElement('video');
+    v.muted = true; v.setAttribute('muted', '');
+    v.autoplay = true; v.playsInline = true; v.setAttribute('playsinline', '');
+    v.controls = true;
+    v.style.cssText = 'width:100%;height:100%;display:block;object-fit:contain;background:#000;';
+    wrapEl.appendChild(v);
+
+    v.addEventListener('playing', () => { document.getElementById('status').style.display = 'none'; });
+    v.addEventListener('loadeddata', () => status('data loaded'));
+
+    const tryPlay = () => v.play().then(() => status('playing'))
+                                  .catch(() => status('Autoplay diblokir, klik play manual'));
+
+    status('Memuat HLS: ' + url);
+    let Hls = null;
+    try { Hls = await loadHlsJs(); } catch (e) { console.warn(e); }
+
+    if (Hls && Hls.isSupported()) {
+      // Chrome, Edge, Firefox, Android: pakai hls.js (MediaSource)
+      const hls = new Hls({ liveDurationInfinity: true, lowLatencyMode: true, backBufferLength: 30 });
+      let netRetry = 0;
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { status('Manifest OK, memutar...'); tryPlay(); });
+      hls.on(Hls.Events.FRAG_LOADED, () => { netRetry = 0; });
+      hls.on(Hls.Events.ERROR, (ev, data) => {
+        console.warn('[hls]', data);
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          const code = data.response && data.response.code;
+          showError('Gagal mengambil stream HLS (' + data.details + (code ? ', HTTP ' + code : '') + '). ' +
+                    (code === 0 || code === undefined
+                      ? 'Kemungkinan server CCTV tidak mengizinkan akses dari domain lain (CORS) atau stream sedang offline.'
+                      : 'Cek apakah link .m3u8 masih aktif.') + ' Mencoba lagi...');
+          setTimeout(() => { netRetry++; hls.startLoad(); }, Math.min(15000, 3000 * (netRetry + 1)));
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          showError('HLS error fatal: ' + data.details);
+          hls.destroy();
+        }
+      });
+      hls.loadSource(url);
+      hls.attachMedia(v);
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      // Safari / iOS: HLS native
+      v.src = url;
+      v.addEventListener('loadedmetadata', tryPlay, { once: true });
+      v.addEventListener('error', () => showError('Safari gagal memutar HLS — cek link / koneksi.'));
+    } else {
+      showError('Browser ini tidak mendukung HLS dan hls.js gagal dimuat.');
+      return;
+    }
+
+    setTimeout(tryPlay, 800);
+    setTimeout(() => { try { v.requestFullscreen && document.fullscreenEnabled && v.requestFullscreen(); } catch {} }, 1200);
+  }
+
+  let streams = [], modes = [], baseForApi = null;
+  if (raw.startsWith('wss://') || raw.startsWith('ws://')) {
+    streams = [raw]; modes = ['mse'];
+  } else if ((raw.startsWith('http://') || raw.startsWith('https://')) && raw.includes('stream.html')) {
+    const u = new URL(raw); baseForApi = u.origin;
+    streams = u.searchParams.getAll('src'); modes = u.searchParams.getAll('mode');
+    if (!streams.length && u.searchParams.get('src')) streams = [u.searchParams.get('src')];
+    if (!modes.length) modes = [''];
+    while (modes.length < streams.length) modes.push(modes[0] || '');
+    while (streams.length < modes.length) streams.push(streams[0] || '');
+  } else if (raw.includes('src=')) {
+    const p = new URLSearchParams(raw);
+    streams = p.getAll('src'); modes = p.getAll('mode');
+    if (!streams.length && p.get('src')) streams = [p.get('src')];
+    if (!modes.length) modes = ['mse'];
+  } else {
+    streams = [raw]; modes = ['mse']; baseForApi = 'https://kertrtc.etnvps.click';
+  }
+
+  const wrap = document.getElementById('wrap');
+
+  async function testWSS(url, timeout = 5000) {
+    return new Promise(resolve => {
+      let done = false, ws;
+      try { ws = new WebSocket(url); } catch (e) { resolve({ ok:false, err:e.message }); return; }
+      const t = setTimeout(() => { if (!done) { done = true; try{ws.close();}catch{} resolve({ ok:false, err:'timeout' }); } }, timeout);
+      ws.onopen = () => { if (!done) { done = true; clearTimeout(t); ws.close(); resolve({ ok:true }); } };
+      ws.onerror = () => { if (!done) { done = true; clearTimeout(t); resolve({ ok:false, err:'onerror' }); } };
+    });
+  }
+
+  // wss://host/path/api/ws?src=cam  ->  https://host/path/stream.html?src=cam&mode=mse
+  function toServerPage(wsUrl, mode) {
+    try {
+      const u = new URL(wsUrl);
+      const i = u.pathname.lastIndexOf('/api/ws');
+      if (i < 0) return null;
+      u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+      u.pathname = u.pathname.substring(0, i) + '/stream.html';
+      if (mode && !u.searchParams.has('mode')) u.searchParams.set('mode', mode);
+      return u.toString();
+    } catch { return null; }
+  }
+
+  for (let i = 0; i < streams.length; i++) {
+    let src = streams[i], mode = modes[i] || 'mse';
+
+    if (!(src.startsWith('wss://') || src.startsWith('ws://') || src.startsWith('http'))) {
+      src = (baseForApi || 'https://kertrtc.etnvps.click') + '/api/ws?src=' + encodeURIComponent(src);
+    }
+
+    status('Testing WSS: ' + src);
+    if (src.startsWith('wss://') || src.startsWith('ws://')) {
+      const r = await testWSS(src);
+      if (!r.ok) {
+        // go2rtc secara default MENOLAK WebSocket dari domain lain (cek Origin),
+        // jadi dari github.io koneksi WSS ditolak. Fallback: buka stream.html
+        // milik server itu sendiri lewat iframe (WebSocket-nya jadi same-origin).
+        const page = toServerPage(src, mode);
+        if (page) {
+          status('WSS ditolak/gagal (' + r.err + '), mencoba player bawaan server...');
+          const fr = document.createElement('iframe');
+          fr.src = page;
+          fr.allow = 'autoplay; fullscreen; picture-in-picture';
+          fr.allowFullscreen = true;
+          fr.addEventListener('load', () => { document.getElementById('status').style.display = 'none'; });
+          wrap.appendChild(fr);
+          continue;
+        }
+        showError('WSS gagal (' + r.err + '). Cek TLS/firewall/reverse-proxy server.');
+        status('WSS unreachable');
+      }
+      else status('WSS reachable, membuat player...');
+    }
+
+    const vid = document.createElement('video-stream');
+    vid.setAttribute('playsinline', ''); vid.setAttribute('autoplay', ''); vid.setAttribute('muted', '');
+    vid.background = true;
+    try { vid.mode = mode; } catch {}
+    try { vid.src = src; } catch { vid.setAttribute('src', src); }
+    wrap.appendChild(vid);
+
+    async function forcePlay(el) {
+      let v = el.querySelector('video');
+      if (v) { v.muted = true; v.setAttribute('muted', ''); }
+      try {
+        // el.play() milik VideoRTC tidak mengembalikan Promise, jadi pakai <video> langsung
+        if (v) await v.play(); else if (typeof el.play === 'function') el.play();
+        status(v && !v.paused ? 'playing' : 'menunggu data stream...');
+      }
+      catch (e) { status('Autoplay diblokir, klik play manual'); }
+    }
+
+    // Event media tidak "bubble", jadi tangkap lewat fase capture dari <video> di dalamnya
+    vid.addEventListener('playing', () => { document.getElementById('status').style.display = 'none'; }, true);
+    vid.addEventListener('loadeddata', () => status('data loaded'), true);
+    vid.addEventListener('error', ev => { console.error(ev); showError('Player error — cek console.'); }, true);
+
+    setTimeout(() => forcePlay(vid), 800);
+    setTimeout(() => { try { vid.requestFullscreen && document.fullscreenEnabled && vid.requestFullscreen(); } catch {} }, 1200);
+  }
+})();
+</script>
+</body>
+</html>
