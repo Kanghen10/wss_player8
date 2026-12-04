@@ -74,20 +74,26 @@
 
     // Utamakan HLS NATIVE bila browser mendukungnya (Safari, iOS, Chrome Android, Chrome/Edge versi baru).
     // Pemutar native TIDAK terkena aturan CORS, berbeda dengan hls.js yang mengambil file lewat fetch/XHR.
-    const nativeHls = () => {
-      v.src = url;
-      v.addEventListener('loadedmetadata', tryPlay, { once: true });
-      v.addEventListener('error', () => showError(
-        'Gagal memutar HLS. Stream mungkin offline, atau server CCTV tidak mengizinkan diputar dari domain lain.'
-      ), { once: true });
-    };
-    if (v.canPlayType('application/vnd.apple.mpegurl')) {
+    // Jika pemutar native gagal, lanjut coba hls.js (bukan langsung menyerah)
+    const nativeOk = await new Promise(resolve => {
+      if (!v.canPlayType('application/vnd.apple.mpegurl')) return resolve(false);
       status('Memakai pemutar HLS bawaan browser...');
-      nativeHls();
-      setTimeout(tryPlay, 800);
+      const done = ok => { v.removeEventListener('loadedmetadata', onMeta); v.removeEventListener('error', onErr); resolve(ok); };
+      const onMeta = () => done(true);
+      const onErr = () => done(false);
+      v.addEventListener('loadedmetadata', onMeta);
+      v.addEventListener('error', onErr);
+      v.src = url;
+    });
+    if (nativeOk) {
+      tryPlay();
+      v.addEventListener('error', () => showError(
+        'Stream HLS terputus. Stream mungkin offline, atau server CCTV tidak mengizinkan diputar dari domain lain.'
+      ));
       setTimeout(() => { try { v.requestFullscreen && document.fullscreenEnabled && v.requestFullscreen(); } catch {} }, 1200);
       return;
     }
+    if (v.getAttribute('src')) { v.removeAttribute('src'); v.load(); status('Pemutar bawaan gagal, mencoba hls.js...'); }
 
     let Hls = null;
     try { Hls = await loadHlsJs(); } catch (e) { console.warn(e); }
