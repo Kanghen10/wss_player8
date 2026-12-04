@@ -26,18 +26,6 @@
   const status = m => { const s=document.getElementById('status'); s.textContent=m; console.log('[player]',m); };
   const showError = m => { const e=document.getElementById('error'); e.textContent=m; e.style.display='block'; console.error('[player]',m); };
 
-  status('Memuat ./js/video-stream.js ...');
-  try {
-    await import('./js/video-stream.js');
-    status('Script lokal berhasil dimuat');
-  } catch (err) {
-    // Tampilkan pesan yang sangat spesifik, agar tahu file mana yang gagal
-    console.error('Import error detail:', err);
-    showError('Gagal memuat ./js/video-stream.js — ' + (err && err.message ? err.message : err) +
-              '\n\nPeriksa: (1) file ada di folder js/ ?, (2) isi file bukan HTML 404 ?, (3) tidak ada typo JavaScript ?');
-    return;
-  }
-
   // --- parsing hash (sama seperti sebelumnya) ---
   let raw;
   try { raw = decodeURIComponent(location.hash.slice(1) || ''); } catch { raw = location.hash.slice(1) || ''; }
@@ -83,6 +71,24 @@
                                   .catch(() => status('Autoplay diblokir, klik play manual'));
 
     status('Memuat HLS: ' + url);
+
+    // Utamakan HLS NATIVE bila browser mendukungnya (Safari, iOS, Chrome Android, Chrome/Edge versi baru).
+    // Pemutar native TIDAK terkena aturan CORS, berbeda dengan hls.js yang mengambil file lewat fetch/XHR.
+    const nativeHls = () => {
+      v.src = url;
+      v.addEventListener('loadedmetadata', tryPlay, { once: true });
+      v.addEventListener('error', () => showError(
+        'Gagal memutar HLS. Stream mungkin offline, atau server CCTV tidak mengizinkan diputar dari domain lain.'
+      ), { once: true });
+    };
+    if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      status('Memakai pemutar HLS bawaan browser...');
+      nativeHls();
+      setTimeout(tryPlay, 800);
+      setTimeout(() => { try { v.requestFullscreen && document.fullscreenEnabled && v.requestFullscreen(); } catch {} }, 1200);
+      return;
+    }
+
     let Hls = null;
     try { Hls = await loadHlsJs(); } catch (e) { console.warn(e); }
 
@@ -99,7 +105,8 @@
           const code = data.response && data.response.code;
           showError('Gagal mengambil stream HLS (' + data.details + (code ? ', HTTP ' + code : '') + '). ' +
                     (code === 0 || code === undefined
-                      ? 'Kemungkinan server CCTV tidak mengizinkan akses dari domain lain (CORS) atau stream sedang offline.'
+                      ? 'Server CCTV tidak mengizinkan akses dari domain lain (CORS) atau stream sedang offline. ' +
+                        'Browser ini tidak punya pemutar HLS bawaan; coba buka di Safari/iPhone atau Chrome Android.'
                       : 'Cek apakah link .m3u8 masih aktif.') + ' Mencoba lagi...');
           setTimeout(() => { netRetry++; hls.startLoad(); }, Math.min(15000, 3000 * (netRetry + 1)));
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -111,11 +118,6 @@
       });
       hls.loadSource(url);
       hls.attachMedia(v);
-    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
-      // Safari / iOS: HLS native
-      v.src = url;
-      v.addEventListener('loadedmetadata', tryPlay, { once: true });
-      v.addEventListener('error', () => showError('Safari gagal memutar HLS — cek link / koneksi.'));
     } else {
       showError('Browser ini tidak mendukung HLS dan hls.js gagal dimuat.');
       return;
@@ -123,6 +125,18 @@
 
     setTimeout(tryPlay, 800);
     setTimeout(() => { try { v.requestFullscreen && document.fullscreenEnabled && v.requestFullscreen(); } catch {} }, 1200);
+  }
+
+  status('Memuat ./js/video-stream.js ...');
+  try {
+    await import('./js/video-stream.js');
+    status('Script lokal berhasil dimuat');
+  } catch (err) {
+    // Tampilkan pesan yang sangat spesifik, agar tahu file mana yang gagal
+    console.error('Import error detail:', err);
+    showError('Gagal memuat ./js/video-stream.js — ' + (err && err.message ? err.message : err) +
+              '\n\nPeriksa: (1) file ada di folder js/ ?, (2) isi file bukan HTML 404 ?, (3) tidak ada typo JavaScript ?');
+    return;
   }
 
   let streams = [], modes = [], baseForApi = null;
