@@ -77,7 +77,7 @@
     // Jika pemutar native gagal, lanjut coba hls.js (bukan langsung menyerah)
     const nativeOk = await new Promise(resolve => {
       if (!v.canPlayType('application/vnd.apple.mpegurl')) return resolve(false);
-      status('Memakai pemutar HLS bawaan browser...');
+      status('');
       const done = ok => { v.removeEventListener('loadedmetadata', onMeta); v.removeEventListener('error', onErr); resolve(ok); };
       const onMeta = () => done(true);
       const onErr = () => done(false);
@@ -88,7 +88,7 @@
     if (nativeOk) {
       tryPlay();
       v.addEventListener('error', () => showError(
-        'Stream HLS terputus. Stream mungkin offline, atau server CCTV tidak mengizinkan diputar dari domain lain.'
+        'Stream HLS terputus. Stream mungkin offline.'
       ));
       setTimeout(() => { try { v.requestFullscreen && document.fullscreenEnabled && v.requestFullscreen(); } catch {} }, 1200);
       return;
@@ -111,9 +111,7 @@
           const code = data.response && data.response.code;
           showError('Gagal mengambil stream HLS (' + data.details + (code ? ', HTTP ' + code : '') + '). ' +
                     (code === 0 || code === undefined
-                      ? 'Server CCTV tidak mengizinkan akses dari domain lain (CORS) atau stream sedang offline. ' +
-                        'Browser ini tidak punya pemutar HLS bawaan; coba buka di Safari/iPhone atau Chrome Android.'
-                      : 'Cek apakah link .m3u8 masih aktif.') + ' Mencoba lagi...');
+                      ? 'CCTV Gagal Dimuat..');
           setTimeout(() => { netRetry++; hls.startLoad(); }, Math.min(15000, 3000 * (netRetry + 1)));
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
